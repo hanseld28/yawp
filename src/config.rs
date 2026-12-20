@@ -2,6 +2,7 @@ use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
 use directories::ProjectDirs;
@@ -9,6 +10,50 @@ use serde::{Deserialize, Serialize};
 
 /// Supported UI/feedback languages.
 pub const SUPPORTED_LANGS: &[&str] = &["pt-BR", "en", "es"];
+
+/// CEFR English proficiency levels.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ProficiencyLevel {
+    A1,
+    A2,
+    #[default]
+    B1,
+    B2,
+    C1,
+    C2,
+}
+
+impl fmt::Display for ProficiencyLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            Self::A1 => "A1",
+            Self::A2 => "A2",
+            Self::B1 => "B1",
+            Self::B2 => "B2",
+            Self::C1 => "C1",
+            Self::C2 => "C2",
+        };
+        f.write_str(label)
+    }
+}
+
+impl FromStr for ProficiencyLevel {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "A1" => Ok(Self::A1),
+            "A2" => Ok(Self::A2),
+            "B1" => Ok(Self::B1),
+            "B2" => Ok(Self::B2),
+            "C1" => Ok(Self::C1),
+            "C2" => Ok(Self::C2),
+            other => bail!(
+                "unsupported proficiency level '{other}'; expected one of: A1, A2, B1, B2, C1, C2"
+            ),
+        }
+    }
+}
 
 /// Supported LLM API providers.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
@@ -34,6 +79,9 @@ pub struct Config {
     pub model: String,
     /// Active locale code (`"pt-BR"`, `"en"`, or `"es"`).
     pub lang: String,
+    /// User's CEFR English proficiency level.
+    #[serde(default)]
+    pub level: ProficiencyLevel,
 }
 
 impl Default for Config {
@@ -44,6 +92,7 @@ impl Default for Config {
             api_key: String::new(),
             model: "gpt-4o-mini".to_string(),
             lang: "pt-BR".to_string(),
+            level: ProficiencyLevel::default(),
         }
     }
 }
@@ -56,6 +105,7 @@ impl fmt::Debug for Config {
             .field("api_key", &self.masked_api_key())
             .field("model", &self.model)
             .field("lang", &self.lang)
+            .field("level", &self.level)
             .finish()
     }
 }
@@ -166,13 +216,46 @@ mod tests {
             api_key: "sk-ant-secret-123456".to_string(),
             model: "claude-3-5-sonnet-latest".to_string(),
             lang: "en".to_string(),
+            level: ProficiencyLevel::C1,
         };
 
         cfg.save_to_path(&path).unwrap();
         let loaded = Config::load_from_path(&path).unwrap();
         assert_eq!(cfg, loaded);
+        assert_eq!(loaded.level, ProficiencyLevel::C1);
 
         let _ = fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn proficiency_level_parsing_and_display() {
+        let cases = [
+            ("A1", ProficiencyLevel::A1),
+            ("a1", ProficiencyLevel::A1),
+            ("A2", ProficiencyLevel::A2),
+            ("a2", ProficiencyLevel::A2),
+            ("B1", ProficiencyLevel::B1),
+            ("b1", ProficiencyLevel::B1),
+            ("B2", ProficiencyLevel::B2),
+            ("b2", ProficiencyLevel::B2),
+            ("C1", ProficiencyLevel::C1),
+            ("c1", ProficiencyLevel::C1),
+            ("C2", ProficiencyLevel::C2),
+            (" c2 ", ProficiencyLevel::C2),
+        ];
+        for (input, expected) in cases {
+            let parsed: ProficiencyLevel = input.parse().unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(parsed.to_string(), input.trim().to_ascii_uppercase());
+        }
+
+        assert_eq!(ProficiencyLevel::default(), ProficiencyLevel::B1);
+
+        let err = "B3".parse::<ProficiencyLevel>().unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("A1"));
+        assert!(msg.contains("C2"));
+        assert!("".parse::<ProficiencyLevel>().is_err());
     }
 
     #[test]

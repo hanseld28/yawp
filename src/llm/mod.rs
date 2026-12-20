@@ -120,6 +120,7 @@ mod tests {
             api_key: "sk-test-secret".to_string(),
             model: "gpt-4o-mini".to_string(),
             lang: "en".to_string(),
+            ..Config::default()
         }
     }
 
@@ -138,6 +139,7 @@ mod tests {
             api_key: "sk-ant-test-secret".to_string(),
             model: "claude-3-5-sonnet-latest".to_string(),
             lang: "en".to_string(),
+            ..Config::default()
         };
         let provider = from_config(&cfg).unwrap();
         assert_eq!(provider.model_name(), "claude-3-5-sonnet-latest");
@@ -156,6 +158,7 @@ mod tests {
                 api_key: String::new(),
                 model: "llama3.2".to_string(),
                 lang: "en".to_string(),
+                ..Config::default()
             };
             let provider = from_config(&cfg).unwrap();
             assert_eq!(provider.model_name(), "llama3.2");
@@ -180,6 +183,7 @@ mod tests {
             api_key: String::new(),
             model: "claude-3-5-sonnet-latest".to_string(),
             lang: "en".to_string(),
+            ..Config::default()
         };
         let err = from_config(&cfg).err().unwrap();
         assert!(err.to_string().contains("api_key"));

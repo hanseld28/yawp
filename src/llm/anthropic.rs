@@ -178,8 +178,8 @@ mod tests {
 
     #[test]
     fn url_normalization_handles_default_and_trailing_slashes() {
-        let default_p = AnthropicProvider::new("", "sk-ant-test", "claude-3-5-sonnet-latest")
-            .unwrap();
+        let default_p =
+            AnthropicProvider::new("", "sk-ant-test", "claude-3-5-sonnet-latest").unwrap();
         assert_eq!(
             default_p.endpoint_url(),
             "https://api.anthropic.com/v1/messages"

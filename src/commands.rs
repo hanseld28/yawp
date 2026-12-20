@@ -1,3 +1,5 @@
+use crate::config::ProficiencyLevel;
+
 /// Metadata describing a slash command for help and autocomplete popovers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandSpec {
@@ -32,9 +34,14 @@ pub static COMMANDS: &[CommandSpec] = &[
         description: "Switch UI and feedback base language.",
     },
     CommandSpec {
+        name: "/level",
+        usage: "/level <A1|A2|B1|B2|C1|C2>",
+        description: "Set your CEFR English proficiency level (A1-C2).",
+    },
+    CommandSpec {
         name: "/config",
         usage: "/config [<provider|base_url|model|api_key> <value>]",
-        description: "Show current config (masked API key) or update a field.",
+        description: "Show config or set fields (use provider=openai + base_url for Gemini, Groq, OpenRouter, Ollama).",
     },
     CommandSpec {
         name: "/help",
@@ -61,6 +68,8 @@ pub enum ParsedCommand {
     VocabAdd { term: String, meaning: String },
     /// `/lang <code>`
     Lang { code: String },
+    /// `/level <A1|A2|B1|B2|C1|C2>`
+    Level { level: String },
     /// `/config`
     ConfigShow,
     /// `/config <key> <value>`
@@ -98,6 +107,9 @@ pub fn parse_input(input: &str) -> ParsedCommand {
         "/vocab" => parse_vocab(trimmed, rest),
         "/lang" => ParsedCommand::Lang {
             code: rest.to_string(),
+        },
+        "/level" => ParsedCommand::Level {
+            level: rest.to_string(),
         },
         "/config" => parse_config(trimmed, rest),
         "/help" => ParsedCommand::Help,
@@ -169,11 +181,27 @@ pub fn filter_commands(prefix: &str) -> Vec<&'static CommandSpec> {
         .collect()
 }
 
+fn level_guidance(level: ProficiencyLevel) -> &'static str {
+    match level {
+        ProficiencyLevel::A1 | ProficiencyLevel::A2 => {
+            "use very short, practical prompts and simple sentence corrections; avoid advanced idioms."
+        }
+        ProficiencyLevel::B1 | ProficiencyLevel::B2 => {
+            "focus on clear technical communication and natural phrasing."
+        }
+        ProficiencyLevel::C1 | ProficiencyLevel::C2 => {
+            "focus on nuance, conciseness, and idiomatic developer expression."
+        }
+    }
+}
+
 /// Builds the system prompt for `/daily` micro-challenges.
-pub fn daily_system_prompt(feedback_lang: &str) -> String {
+pub fn daily_system_prompt(feedback_lang: &str, level: ProficiencyLevel) -> String {
+    let guidance = level_guidance(level);
     format!(
         "You are an English coach for software developers. \
-         Generate one short Reading & Writing micro-challenge (e.g., PR review comment, bug explanation, or daily standup update). \
+         The user's CEFR English proficiency level is {level}: {guidance} \
+         Generate one short Reading & Writing micro-challenge (e.g., PR review comment, bug explanation, or daily standup update) calibrated to {level}. \
          Provide a brief realistic prompt in English for the user to read and respond to, plus 1-2 concise tips. \
          Write all explanations and feedback in {feedback_lang}, while keeping all English examples and corrections in English. \
          Keep the response concise and developer-focused."
@@ -181,10 +209,12 @@ pub fn daily_system_prompt(feedback_lang: &str) -> String {
 }
 
 /// Builds the system prompt for `/review` PR-diff style evaluations.
-pub fn review_system_prompt(feedback_lang: &str) -> String {
+pub fn review_system_prompt(feedback_lang: &str, level: ProficiencyLevel) -> String {
+    let guidance = level_guidance(level);
     format!(
         "You are an English coach for software developers. \
-         Evaluate the user's English text with PR-diff style feedback:\n\
+         The user's CEFR English proficiency level is {level}: {guidance} \
+         Evaluate the user's English text with PR-diff style feedback calibrated to {level}:\n\
          - Original vs. Improved (`- ` original, `+ ` natural phrasing in English)\n\
          - 1-2 concise, actionable tips\n\
          Write all explanations and feedback in {feedback_lang}, while keeping all English examples and corrections in English. \
@@ -227,6 +257,19 @@ mod tests {
             parse_input("/lang pt-BR"),
             ParsedCommand::Lang {
                 code: "pt-BR".to_string()
+            }
+        );
+
+        assert_eq!(
+            parse_input("/level b2"),
+            ParsedCommand::Level {
+                level: "b2".to_string()
+            }
+        );
+        assert_eq!(
+            parse_input("  /LEVEL   C1  "),
+            ParsedCommand::Level {
+                level: "C1".to_string()
             }
         );
 
@@ -287,6 +330,9 @@ mod tests {
         let v_matches: Vec<&str> = filter_commands("/v").into_iter().map(|c| c.name).collect();
         assert_eq!(v_matches, vec!["/vocab"]);
 
+        let l_matches: Vec<&str> = filter_commands("/l").into_iter().map(|c| c.name).collect();
+        assert_eq!(l_matches, vec!["/lang", "/level"]);
+
         let upper_matches: Vec<&str> = filter_commands("/C").into_iter().map(|c| c.name).collect();
         assert_eq!(upper_matches, vec!["/config"]);
 
@@ -295,19 +341,23 @@ mod tests {
     }
 
     #[test]
-    fn system_prompts_include_feedback_lang_and_key_instructions() {
-        let daily = daily_system_prompt("pt-BR");
-        assert!(daily.contains("pt-BR"));
-        assert!(daily.contains("micro-challenge"));
-        assert!(daily.contains("developer"));
-        assert!(daily.contains("concise"));
-        assert!(daily.contains("in English"));
+    fn system_prompts_include_feedback_lang_level_and_key_instructions() {
+        let daily_a1 = daily_system_prompt("pt-BR", ProficiencyLevel::A1);
+        assert!(daily_a1.contains("pt-BR"));
+        assert!(daily_a1.contains("A1"));
+        assert!(daily_a1.contains("avoid advanced idioms"));
+        assert!(daily_a1.contains("micro-challenge"));
+        assert!(daily_a1.contains("developer"));
+        assert!(daily_a1.contains("concise"));
+        assert!(daily_a1.contains("in English"));
 
-        let review = review_system_prompt("es");
-        assert!(review.contains("es"));
-        assert!(review.contains("PR-diff"));
-        assert!(review.contains("developer"));
-        assert!(review.contains("concise"));
-        assert!(review.contains("in English"));
+        let review_c2 = review_system_prompt("es", ProficiencyLevel::C2);
+        assert!(review_c2.contains("es"));
+        assert!(review_c2.contains("C2"));
+        assert!(review_c2.contains("idiomatic developer expression"));
+        assert!(review_c2.contains("PR-diff"));
+        assert!(review_c2.contains("developer"));
+        assert!(review_c2.contains("concise"));
+        assert!(review_c2.contains("in English"));
     }
 }

@@ -15,14 +15,19 @@ use crossterm::terminal::{
 use tokio::sync::mpsc;
 
 use crate::commands::{self, CommandSpec, ParsedCommand};
-use crate::config::{Config, ProviderKind, SUPPORTED_LANGS};
+use crate::config::{Config, ProficiencyLevel, ProviderKind, SUPPORTED_LANGS};
 use crate::db::Db;
 use crate::i18n;
 use crate::llm;
 
 /// Formats the top 1-line status header.
-pub fn format_status_header(model: &str, lang: &str, streak: u32) -> String {
-    format!("❯ yawp v0.1 · {model} · {lang} · {streak}d streak")
+pub fn format_status_header(
+    model: &str,
+    lang: &str,
+    level: ProficiencyLevel,
+    streak: u32,
+) -> String {
+    format!("❯ yawp v0.1 · {model} · {lang} · {level} · {streak}d streak")
 }
 
 /// Role of a message displayed in the linear feed.
@@ -467,7 +472,10 @@ fn execute_command(
             } else {
                 state.push_message(
                     MessageRole::System,
-                    format!("{} ({term} — {meaning})", i18n::t(&config.lang, "vocab_added")),
+                    format!(
+                        "{} ({term} — {meaning})",
+                        i18n::t(&config.lang, "vocab_added")
+                    ),
                 );
             }
         }
@@ -491,6 +499,30 @@ fn execute_command(
                 state.push_message(MessageRole::System, i18n::t(&config.lang, "lang_changed"));
             }
         }
+        ParsedCommand::Level { level } => {
+            if level.trim().is_empty() {
+                state.push_message(MessageRole::System, "Usage: /level <A1|A2|B1|B2|C1|C2>");
+                return;
+            }
+            let parsed = match level.parse::<ProficiencyLevel>() {
+                Ok(lvl) => lvl,
+                Err(err) => {
+                    state.push_message(MessageRole::Error, err.to_string());
+                    return;
+                }
+            };
+            let prev = config.level;
+            config.level = parsed;
+            if let Err(err) = config.save() {
+                config.level = prev;
+                state.push_message(MessageRole::Error, format!("Failed to save config: {err}"));
+            } else {
+                state.push_message(
+                    MessageRole::System,
+                    format!("Proficiency level set to {}.", config.level),
+                );
+            }
+        }
         ParsedCommand::ConfigShow => {
             let masked = config.masked_api_key();
             let key_display = if masked.is_empty() {
@@ -499,8 +531,13 @@ fn execute_command(
                 masked
             };
             let summary = format!(
-                "provider: {:?}\nbase_url: {}\nmodel:    {}\nlang:     {}\napi_key:  {}",
-                config.provider, config.base_url, config.model, config.lang, key_display
+                "provider: {:?}\nbase_url: {}\nmodel:    {}\nlang:     {}\nlevel:    {}\napi_key:  {}\n\nTip: For OpenAI-compatible endpoints (Gemini, Groq, OpenRouter, Ollama), set provider=openai and update base_url + model.",
+                config.provider,
+                config.base_url,
+                config.model,
+                config.lang,
+                config.level,
+                key_display
             );
             state.push_message(MessageRole::System, summary);
         }
@@ -513,7 +550,9 @@ fn execute_command(
                     _ => {
                         state.push_message(
                             MessageRole::Error,
-                            format!("Unknown provider '{value}'. Expected 'openai' or 'anthropic'."),
+                            format!(
+                                "Unknown provider '{value}'. Expected 'openai' or 'anthropic'."
+                            ),
                         );
                         return;
                     }
@@ -601,13 +640,16 @@ fn spawn_daily_request(
     let Some(provider) = build_provider_or_report(state, config) else {
         return;
     };
-    let system_prompt = commands::daily_system_prompt(&config.lang);
+    let system_prompt = commands::daily_system_prompt(&config.lang, config.level);
     let tx = llm_tx.clone();
     state.set_loading(true);
 
     tokio::spawn(async move {
         let result = provider
-            .send(&system_prompt, "Generate today's Reading & Writing micro-challenge.")
+            .send(
+                &system_prompt,
+                "Generate today's Reading & Writing micro-challenge.",
+            )
             .await;
         let _ = tx.send(LlmOutcome::Daily(result));
     });
@@ -622,7 +664,7 @@ fn spawn_review_request(
     let Some(provider) = build_provider_or_report(state, config) else {
         return;
     };
-    let mut system_prompt = commands::review_system_prompt(&config.lang);
+    let mut system_prompt = commands::review_system_prompt(&config.lang, config.level);
     if let ActiveMode::DailyChallenge { prompt } = state.active_mode() {
         system_prompt.push_str(&format!(
             "\n\nContext: The user is responding to this daily micro-challenge:\n{prompt}"
@@ -647,7 +689,10 @@ fn handle_llm_outcome(outcome: LlmOutcome, state: &mut AppState, db: &Db, streak
             if let Err(err) = db.record_session("daily", "", "/daily", &response) {
                 state.push_message(MessageRole::Error, format!("Failed to save session: {err}"));
             } else if let Err(err) = db.record_activity_today() {
-                state.push_message(MessageRole::Error, format!("Failed to update streak: {err}"));
+                state.push_message(
+                    MessageRole::Error,
+                    format!("Failed to update streak: {err}"),
+                );
             } else if let Ok(updated) = db.current_streak(Local::now().date_naive()) {
                 *streak = updated;
             }
@@ -667,7 +712,10 @@ fn handle_llm_outcome(outcome: LlmOutcome, state: &mut AppState, db: &Db, streak
             if let Err(err) = db.record_session("review", &system_prompt, &user_input, &response) {
                 state.push_message(MessageRole::Error, format!("Failed to save session: {err}"));
             } else if let Err(err) = db.record_activity_today() {
-                state.push_message(MessageRole::Error, format!("Failed to update streak: {err}"));
+                state.push_message(
+                    MessageRole::Error,
+                    format!("Failed to update streak: {err}"),
+                );
             } else if let Ok(updated) = db.current_streak(Local::now().date_naive()) {
                 *streak = updated;
             }
@@ -691,9 +739,12 @@ fn render(state: &AppState, config: &Config, streak: u32) -> Result<()> {
     queue!(out, Hide, MoveTo(0, 0), Clear(ClearType::All))?;
 
     // 1. Top 1-line status header (muted gray / amber styling).
-    let header_prefix = format!("❯ yawp v0.1 · {} · {} · ", config.model, config.lang);
+    let header_prefix = format!(
+        "❯ yawp v0.1 · {} · {} · {} · ",
+        config.model, config.lang, config.level
+    );
     let header_streak = format!("{streak}d streak");
-    let full_header = format_status_header(&config.model, &config.lang, streak);
+    let full_header = format_status_header(&config.model, &config.lang, config.level, streak);
     if full_header.chars().count() <= width {
         queue!(
             out,
@@ -772,12 +823,7 @@ fn render(state: &AppState, config: &Config, streak: u32) -> Result<()> {
                     )?;
                 }
                 MessageRole::Error => {
-                    queue!(
-                        out,
-                        SetForegroundColor(Color::Red),
-                        Print(line),
-                        ResetColor
-                    )?;
+                    queue!(out, SetForegroundColor(Color::Red), Print(line), ResetColor)?;
                 }
             }
         }
@@ -984,7 +1030,7 @@ mod tests {
 
     #[test]
     fn status_header_matches_expected_format() {
-        let header = format_status_header("gpt-4o-mini", "pt-BR", 7);
-        assert_eq!(header, "❯ yawp v0.1 · gpt-4o-mini · pt-BR · 7d streak");
+        let header = format_status_header("gpt-4o-mini", "pt-BR", ProficiencyLevel::B2, 7);
+        assert_eq!(header, "❯ yawp v0.1 · gpt-4o-mini · pt-BR · B2 · 7d streak");
     }
 }

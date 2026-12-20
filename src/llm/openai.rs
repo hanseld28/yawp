@@ -107,7 +107,10 @@ impl OpenAiProvider {
                 .message
                 .filter(|m| !m.trim().is_empty())
                 .unwrap_or_else(|| "unknown API error".to_string());
-            bail!("OpenAI API returned an error: {}", truncate_error_body(&msg));
+            bail!(
+                "OpenAI API returned an error: {}",
+                truncate_error_body(&msg)
+            );
         }
 
         let content = parsed
@@ -173,9 +176,12 @@ mod tests {
 
     #[test]
     fn url_normalization_strips_trailing_slashes() {
-        let p1 = OpenAiProvider::new("https://api.openai.com/v1/", "sk-test", "gpt-4o-mini")
-            .unwrap();
-        assert_eq!(p1.endpoint_url(), "https://api.openai.com/v1/chat/completions");
+        let p1 =
+            OpenAiProvider::new("https://api.openai.com/v1/", "sk-test", "gpt-4o-mini").unwrap();
+        assert_eq!(
+            p1.endpoint_url(),
+            "https://api.openai.com/v1/chat/completions"
+        );
 
         let p2 = OpenAiProvider::new("http://localhost:11434/v1///", "", "llama3.2").unwrap();
         assert_eq!(
