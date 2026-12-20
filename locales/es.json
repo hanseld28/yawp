@@ -1,0 +1,11 @@
+{
+  "welcome": "¡Bienvenido a yawp! Practica inglés directamente desde tu terminal.",
+  "prompt_placeholder": "Escribe una frase, /help o /quit...",
+  "lang_changed": "Idioma actualizado.",
+  "config_saved": "Configuración guardada.",
+  "no_api_key": "No hay ninguna clave de API configurada. Configura una antes de iniciar una sesión.",
+  "unknown_command": "Comando desconocido. Escribe /help para ver los comandos disponibles.",
+  "streak_label": "Racha actual",
+  "vocab_empty": "Tu lista de vocabulario está vacía.",
+  "vocab_added": "Término de vocabulario guardado."
+}

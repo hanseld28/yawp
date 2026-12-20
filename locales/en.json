@@ -1,0 +1,11 @@
+{
+  "welcome": "Welcome to yawp! Practice English right from your terminal.",
+  "prompt_placeholder": "Type a sentence, /help, or /quit...",
+  "lang_changed": "Language updated.",
+  "config_saved": "Configuration saved.",
+  "no_api_key": "No API key configured. Set one before starting a session.",
+  "unknown_command": "Unknown command. Type /help to see available commands.",
+  "streak_label": "Current streak",
+  "vocab_empty": "Your vocabulary list is empty.",
+  "vocab_added": "Vocabulary term saved."
+}
