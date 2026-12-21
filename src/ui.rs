@@ -21,7 +21,354 @@ use crate::i18n;
 use crate::llm;
 use crate::ollama;
 
+/// Warm orange accent (`#FF6B00`).
+const COLOR_ORANGE: Color = Color::Rgb {
+    r: 255,
+    g: 107,
+    b: 0,
+};
+/// Soft amber accent (`#FF9E2C`).
+const COLOR_AMBER: Color = Color::Rgb {
+    r: 255,
+    g: 158,
+    b: 44,
+};
+/// Warm gold accent (`#FFB84D`).
+const COLOR_GOLD: Color = Color::Rgb {
+    r: 255,
+    g: 184,
+    b: 77,
+};
+
+/// 5-step TrueColor gradient for the startup logo mark.
+const LOGO_GRADIENT: [Color; 5] = [
+    Color::Rgb {
+        r: 255,
+        g: 107,
+        b: 0,
+    },
+    Color::Rgb {
+        r: 255,
+        g: 133,
+        b: 22,
+    },
+    Color::Rgb {
+        r: 255,
+        g: 158,
+        b: 44,
+    },
+    Color::Rgb {
+        r: 255,
+        g: 171,
+        b: 60,
+    },
+    Color::Rgb {
+        r: 255,
+        g: 184,
+        b: 77,
+    },
+];
+
+/// Minimalist Unicode half-block mark fusing `>` and `Y`.
+const LOGO_ART: [&str; 5] = [
+    "▀▄  ▀▄ ▄▀",
+    " ▀▄  ▀▄▀ ",
+    "  █   █  ",
+    " ▄▀   █  ",
+    "▀     ▀  ",
+];
+
+/// Classification for lines inside a fenced `diff` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffLineKind {
+    /// Added line (`+...`).
+    Added,
+    /// Removed line (`-...`).
+    Removed,
+    /// Hunk or file header (`@@`, `diff `, `index `, `--- `, `+++ `).
+    Header,
+    /// Unchanged context line.
+    Context,
+}
+
+/// Classifies a single line inside a fenced `diff` block.
+pub fn classify_diff_line(line: &str) -> DiffLineKind {
+    if line.starts_with("@@")
+        || line.starts_with("diff ")
+        || line.starts_with("index ")
+        || line.starts_with("--- ")
+        || line.starts_with("+++ ")
+    {
+        DiffLineKind::Header
+    } else if line.starts_with('+') {
+        DiffLineKind::Added
+    } else if line.starts_with('-') {
+        DiffLineKind::Removed
+    } else {
+        DiffLineKind::Context
+    }
+}
+
+/// A styled text segment rendered via `crossterm::style`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyledSpan {
+    /// Text content of the segment.
+    pub text: String,
+    /// Optional foreground color.
+    pub fg: Option<Color>,
+    /// Whether bold attribute is enabled.
+    pub bold: bool,
+    /// Whether dim attribute is enabled.
+    pub dim: bool,
+}
+
+impl StyledSpan {
+    fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            fg: None,
+            bold: false,
+            dim: false,
+        }
+    }
+
+    fn fg(text: impl Into<String>, color: Color) -> Self {
+        Self {
+            text: text.into(),
+            fg: Some(color),
+            bold: false,
+            dim: false,
+        }
+    }
+
+    fn bold(mut self) -> Self {
+        self.bold = true;
+        self
+    }
+
+    fn dim(mut self) -> Self {
+        self.dim = true;
+        self
+    }
+}
+
+fn provider_label(provider: &ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::OpenAi => "openai",
+        ProviderKind::Anthropic => "anthropic",
+    }
+}
+
+/// Builds the styled startup banner rows (5-line block-art logo + metadata + divider).
+pub fn banner_rows(cfg: &Config, streak: u32, width: usize) -> Vec<Vec<StyledSpan>> {
+    let provider = provider_label(&cfg.provider);
+    let right_rows: [Vec<StyledSpan>; 5] = [
+        vec![
+            StyledSpan::fg("yawp", COLOR_ORANGE).bold(),
+            StyledSpan::fg(" v0.1", Color::White).bold(),
+        ],
+        vec![StyledSpan::fg(
+            format!("model: {}  ·  provider: {provider}", cfg.model),
+            Color::DarkGrey,
+        )],
+        vec![
+            StyledSpan::fg(
+                format!("lang: {}  ·  level: {}  ·  ", cfg.lang, cfg.level),
+                Color::DarkGrey,
+            ),
+            StyledSpan::fg(format!("{streak}d streak"), COLOR_GOLD),
+        ],
+        vec![StyledSpan::fg("type / for commands · ctrl+c to exit", Color::DarkGrey).dim()],
+        Vec::new(),
+    ];
+
+    let mut rows = Vec::with_capacity(6);
+    for (idx, logo_line) in LOGO_ART.iter().enumerate() {
+        let mut spans = vec![
+            StyledSpan::fg(*logo_line, LOGO_GRADIENT[idx]),
+            StyledSpan::plain("   "),
+        ];
+        spans.extend(right_rows[idx].clone());
+        rows.push(truncate_spans(spans, width));
+    }
+
+    let divider = "─".repeat(width.max(1));
+    rows.push(vec![StyledSpan::fg(divider, Color::DarkGrey).dim()]);
+    rows
+}
+
+/// Renders the startup banner as plain text lines for inspection and testing.
+#[allow(dead_code)]
+pub fn render_banner(cfg: &Config, streak: u32) -> Vec<String> {
+    banner_rows(cfg, streak, 80)
+        .into_iter()
+        .map(|row| row.into_iter().map(|s| s.text).collect())
+        .collect()
+}
+
+/// Styles user-submitted text, highlighting a leading slash command in cyan.
+pub fn style_user_text(text: &str) -> Vec<StyledSpan> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if text.starts_with('/') {
+        let split_at = text.find(char::is_whitespace).unwrap_or(text.len());
+        let (cmd, rest) = text.split_at(split_at);
+        let mut spans = vec![StyledSpan::fg(cmd, Color::Cyan).bold()];
+        if !rest.is_empty() {
+            spans.push(StyledSpan::fg(rest, Color::White).bold());
+        }
+        return spans;
+    }
+    vec![StyledSpan::fg(text, Color::White).bold()]
+}
+
+/// Styles live prompt input, highlighting a leading slash command in cyan.
+pub fn style_prompt_input(text: &str) -> Vec<StyledSpan> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if text.starts_with('/') {
+        let split_at = text.find(char::is_whitespace).unwrap_or(text.len());
+        let (cmd, rest) = text.split_at(split_at);
+        let mut spans = vec![StyledSpan::fg(cmd, Color::Cyan)];
+        if !rest.is_empty() {
+            spans.push(StyledSpan::plain(rest));
+        }
+        return spans;
+    }
+    vec![StyledSpan::plain(text)]
+}
+
+/// Styles a single markdown line outside of fenced code blocks.
+///
+/// Supports `#`/`##`/`###` headings, inline `` `code` ``, and `**bold**` spans.
+pub fn style_markdown_line(line: &str) -> Vec<StyledSpan> {
+    if line.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("# ") || trimmed.starts_with("## ") || trimmed.starts_with("### ") {
+        return vec![StyledSpan::fg(line, COLOR_GOLD).bold()];
+    }
+
+    let mut spans = Vec::new();
+    let mut rest = line;
+    let mut plain_buf = String::new();
+
+    while !rest.is_empty() {
+        if let Some(after_tick) = rest.strip_prefix('`')
+            && let Some(end_idx) = after_tick.find('`')
+        {
+            if !plain_buf.is_empty() {
+                spans.push(StyledSpan::plain(std::mem::take(&mut plain_buf)));
+            }
+            let code_text = &after_tick[..end_idx];
+            spans.push(StyledSpan::fg(format!("`{code_text}`"), Color::Cyan));
+            rest = &after_tick[end_idx + 1..];
+            continue;
+        }
+
+        if let Some(after_bold) = rest.strip_prefix("**")
+            && let Some(end_idx) = after_bold.find("**")
+        {
+            if !plain_buf.is_empty() {
+                spans.push(StyledSpan::plain(std::mem::take(&mut plain_buf)));
+            }
+            let bold_text = &after_bold[..end_idx];
+            spans.push(StyledSpan::fg(bold_text, Color::White).bold());
+            rest = &after_bold[end_idx + 2..];
+            continue;
+        }
+
+        if let Some(ch) = rest.chars().next() {
+            plain_buf.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+
+    if !plain_buf.is_empty() {
+        spans.push(StyledSpan::plain(plain_buf));
+    }
+    spans
+}
+
+/// Formats a single slash-command popover row with semantic colors and safe truncation.
+pub fn format_popover_row(
+    usage: &str,
+    description: &str,
+    selected: bool,
+    max_width: usize,
+) -> Vec<StyledSpan> {
+    let prefix = if selected {
+        StyledSpan::fg("❯ ", COLOR_ORANGE).bold()
+    } else {
+        StyledSpan::plain("  ")
+    };
+
+    let usage_col = format!("{usage:<28} ");
+    let usage_span = if selected {
+        StyledSpan::fg(usage_col, COLOR_GOLD).bold()
+    } else {
+        StyledSpan::fg(usage_col, Color::Cyan)
+    };
+
+    let desc_span = if selected {
+        StyledSpan::fg(description, Color::White)
+    } else {
+        StyledSpan::fg(description, Color::DarkGrey)
+    };
+
+    truncate_spans(vec![prefix, usage_span, desc_span], max_width)
+}
+
+fn truncate_spans(spans: Vec<StyledSpan>, max_chars: usize) -> Vec<StyledSpan> {
+    let mut remaining = max_chars;
+    let mut out = Vec::new();
+    for mut span in spans {
+        if remaining == 0 {
+            break;
+        }
+        let char_len = span.text.chars().count();
+        if char_len <= remaining {
+            remaining -= char_len;
+            out.push(span);
+        } else {
+            span.text = truncate_chars(&span.text, remaining);
+            out.push(span);
+            break;
+        }
+    }
+    out
+}
+
+fn queue_spans(out: &mut io::Stdout, spans: &[StyledSpan]) -> Result<()> {
+    for span in spans {
+        if span.text.is_empty() {
+            continue;
+        }
+        if let Some(color) = span.fg {
+            queue!(out, SetForegroundColor(color))?;
+        }
+        if span.bold {
+            queue!(out, SetAttribute(Attribute::Bold))?;
+        }
+        if span.dim {
+            queue!(out, SetAttribute(Attribute::Dim))?;
+        }
+        queue!(out, Print(&span.text))?;
+        if span.bold || span.dim {
+            queue!(out, SetAttribute(Attribute::Reset))?;
+        }
+        if span.fg.is_some() {
+            queue!(out, ResetColor)?;
+        }
+    }
+    Ok(())
+}
+
 /// Formats the top 1-line status header.
+#[allow(dead_code)]
 pub fn format_status_header(
     model: &str,
     lang: &str,
@@ -968,112 +1315,124 @@ fn render(state: &AppState, config: &Config, streak: u32) -> Result<()> {
     let mut out = io::stdout();
     queue!(out, Hide, MoveTo(0, 0), Clear(ClearType::All))?;
 
-    // 1. Top 1-line status header (muted gray / amber styling).
-    let header_prefix = format!(
-        "❯ yawp v0.1 · {} · {} · {} · ",
-        config.model, config.lang, config.level
-    );
-    let header_streak = format!("{streak}d streak");
-    let full_header = format_status_header(&config.model, &config.lang, config.level, streak);
-    if full_header.chars().count() <= width {
-        queue!(
-            out,
-            SetForegroundColor(Color::DarkGrey),
-            Print(&header_prefix),
-            SetForegroundColor(Color::Yellow),
-            Print(&header_streak),
-            ResetColor
-        )?;
-    } else {
-        let truncated = truncate_chars(&full_header, width);
-        queue!(
-            out,
-            SetForegroundColor(Color::DarkGrey),
-            Print(truncated),
-            ResetColor
-        )?;
+    // 1. Startup block-art banner + divider.
+    let banner = banner_rows(config, streak, width);
+    let banner_height = banner.len().min(height.saturating_sub(2));
+    for (row_idx, spans) in banner.iter().take(banner_height).enumerate() {
+        let row = u16::try_from(row_idx).unwrap_or(u16::MAX);
+        queue!(out, MoveTo(0, row))?;
+        queue_spans(&mut out, spans)?;
     }
 
     // Reserve bottom row for input prompt and optional popover.
     let prompt_row = height - 1;
     let popover_items = state.popover_items();
-    let popover_rows = popover_items.len().min(7).min(height.saturating_sub(3));
+    let popover_rows = popover_items
+        .len()
+        .min(7)
+        .min(height.saturating_sub(banner_height + 1));
 
-    let feed_start_row = 2usize;
+    let feed_start_row = banner_height;
     let feed_end_row = prompt_row.saturating_sub(popover_rows);
     let feed_height = feed_end_row.saturating_sub(feed_start_row);
 
-    // 2. Linear feed area.
+    // 2. Linear feed area with semantic highlighting.
     if feed_height > 0 {
-        enum FeedLineStyle {
-            Role(MessageRole),
-            Loading,
-        }
+        let wrap_width = width.saturating_sub(2).max(1);
+        let mut visual_lines: Vec<Vec<StyledSpan>> = Vec::new();
 
-        let mut visual_lines: Vec<(FeedLineStyle, String)> = Vec::new();
         for msg in state.messages() {
-            let prefix = match msg.role {
-                MessageRole::User => "❯ ",
-                MessageRole::Assistant => "● ",
-                MessageRole::System => "  ",
-                MessageRole::Error => "✗ ",
+            let mut in_code_block = false;
+            let mut in_diff_block = false;
+
+            let first_prefix = match msg.role {
+                MessageRole::User => StyledSpan::fg("❯ ", COLOR_ORANGE).bold(),
+                MessageRole::Assistant => StyledSpan::fg("● ", COLOR_AMBER),
+                MessageRole::System => StyledSpan::plain("  "),
+                MessageRole::Error => StyledSpan::fg("✗ ", Color::Red),
             };
-            let indent = "  ";
+
             for (idx, raw_line) in msg.content.lines().enumerate() {
-                let line_prefix = if idx == 0 { prefix } else { indent };
-                let wrapped = wrap_line(raw_line, width.saturating_sub(2).max(1));
+                let is_fence =
+                    msg.role == MessageRole::Assistant && raw_line.trim_start().starts_with("```");
+                let line_diff_kind =
+                    if msg.role == MessageRole::Assistant && in_diff_block && !is_fence {
+                        Some(classify_diff_line(raw_line))
+                    } else {
+                        None
+                    };
+                let is_heading = msg.role == MessageRole::Assistant
+                    && !in_code_block
+                    && !is_fence
+                    && (raw_line.trim_start().starts_with("# ")
+                        || raw_line.trim_start().starts_with("## ")
+                        || raw_line.trim_start().starts_with("### "));
+
+                if is_fence {
+                    if !in_code_block {
+                        in_code_block = true;
+                        in_diff_block = raw_line.trim_start().starts_with("```diff");
+                    } else {
+                        in_code_block = false;
+                        in_diff_block = false;
+                    }
+                }
+
+                let wrapped = wrap_line(raw_line, wrap_width);
                 for (w_idx, chunk) in wrapped.into_iter().enumerate() {
-                    let p = if w_idx == 0 { line_prefix } else { indent };
-                    visual_lines.push((FeedLineStyle::Role(msg.role), format!("{p}{chunk}")));
+                    let prefix = if idx == 0 && w_idx == 0 {
+                        first_prefix.clone()
+                    } else {
+                        StyledSpan::plain("  ")
+                    };
+                    let mut spans = vec![prefix];
+                    match msg.role {
+                        MessageRole::User => spans.extend(style_user_text(&chunk)),
+                        MessageRole::Assistant => {
+                            if is_fence {
+                                spans.push(StyledSpan::fg(chunk, Color::DarkGrey));
+                            } else if let Some(kind) = line_diff_kind {
+                                let span = match kind {
+                                    DiffLineKind::Added => StyledSpan::fg(chunk, Color::Green),
+                                    DiffLineKind::Removed => StyledSpan::fg(chunk, Color::Red),
+                                    DiffLineKind::Header => StyledSpan::fg(chunk, Color::Cyan),
+                                    DiffLineKind::Context => StyledSpan::plain(chunk),
+                                };
+                                spans.push(span);
+                            } else if in_code_block {
+                                spans.push(StyledSpan::fg(chunk, Color::Cyan));
+                            } else if is_heading {
+                                spans.push(StyledSpan::fg(chunk, COLOR_GOLD).bold());
+                            } else {
+                                spans.extend(style_markdown_line(&chunk));
+                            }
+                        }
+                        MessageRole::System => {
+                            spans.push(StyledSpan::fg(chunk, Color::DarkGrey));
+                        }
+                        MessageRole::Error => {
+                            spans.push(StyledSpan::fg(chunk, Color::Red));
+                        }
+                    }
+                    visual_lines.push(spans);
                 }
             }
             if msg.content.is_empty() {
-                visual_lines.push((FeedLineStyle::Role(msg.role), prefix.to_string()));
+                visual_lines.push(vec![first_prefix]);
             }
         }
 
         if let Some(status) = state.loading_status() {
-            for chunk in wrap_line(status, width.saturating_sub(2).max(1)) {
-                visual_lines.push((FeedLineStyle::Loading, chunk));
+            for chunk in wrap_line(status, wrap_width) {
+                visual_lines.push(vec![StyledSpan::fg(chunk, COLOR_GOLD).dim()]);
             }
         }
 
         let start = visual_lines.len().saturating_sub(feed_height);
-        for (offset, (style, line)) in visual_lines[start..].iter().enumerate() {
+        for (offset, spans) in visual_lines[start..].iter().enumerate() {
             let row = u16::try_from(feed_start_row + offset).unwrap_or(u16::MAX);
             queue!(out, MoveTo(0, row))?;
-            match style {
-                FeedLineStyle::Role(MessageRole::User) => {
-                    queue!(
-                        out,
-                        SetAttribute(Attribute::Bold),
-                        Print(line),
-                        SetAttribute(Attribute::Reset)
-                    )?;
-                }
-                FeedLineStyle::Role(MessageRole::Assistant) => {
-                    queue!(out, Print(line))?;
-                }
-                FeedLineStyle::Role(MessageRole::System) => {
-                    queue!(
-                        out,
-                        SetForegroundColor(Color::DarkGrey),
-                        Print(line),
-                        ResetColor
-                    )?;
-                }
-                FeedLineStyle::Role(MessageRole::Error) => {
-                    queue!(out, SetForegroundColor(Color::Red), Print(line), ResetColor)?;
-                }
-                FeedLineStyle::Loading => {
-                    queue!(
-                        out,
-                        SetForegroundColor(Color::Yellow),
-                        Print(line),
-                        ResetColor
-                    )?;
-                }
-            }
+            queue_spans(&mut out, spans)?;
         }
     }
 
@@ -1083,25 +1442,9 @@ fn render(state: &AppState, config: &Config, streak: u32) -> Result<()> {
         for (i, cmd) in popover_items.iter().take(popover_rows).enumerate() {
             let row = u16::try_from(popover_start + i).unwrap_or(0);
             let is_selected = i == state.popover_index().min(popover_items.len() - 1);
-            let line = truncate_chars(&format!("  {:<28} {}", cmd.usage, cmd.description), width);
+            let spans = format_popover_row(cmd.usage, cmd.description, is_selected, width);
             queue!(out, MoveTo(0, row))?;
-            if is_selected {
-                queue!(
-                    out,
-                    SetForegroundColor(Color::Yellow),
-                    SetAttribute(Attribute::Bold),
-                    Print(line),
-                    SetAttribute(Attribute::Reset),
-                    ResetColor
-                )?;
-            } else {
-                queue!(
-                    out,
-                    SetForegroundColor(Color::DarkGrey),
-                    Print(line),
-                    ResetColor
-                )?;
-            }
+            queue_spans(&mut out, &spans)?;
         }
     }
 
@@ -1109,14 +1452,10 @@ fn render(state: &AppState, config: &Config, streak: u32) -> Result<()> {
     let prompt_y = u16::try_from(prompt_row).unwrap_or(0);
     let max_input_width = width.saturating_sub(2);
     let visible_input = truncate_chars(state.input(), max_input_width);
-    queue!(
-        out,
-        MoveTo(0, prompt_y),
-        SetForegroundColor(Color::Yellow),
-        Print("❯ "),
-        ResetColor,
-        Print(visible_input)
-    )?;
+    queue!(out, MoveTo(0, prompt_y))?;
+    let mut prompt_spans = vec![StyledSpan::fg("❯ ", COLOR_ORANGE).bold()];
+    prompt_spans.extend(style_prompt_input(&visible_input));
+    queue_spans(&mut out, &prompt_spans)?;
 
     let cursor_x = u16::try_from(2 + state.cursor_char_index().min(max_input_width)).unwrap_or(2);
     queue!(out, MoveTo(cursor_x, prompt_y), Show)?;
@@ -1268,5 +1607,73 @@ mod tests {
     fn status_header_matches_expected_format() {
         let header = format_status_header("gpt-4o-mini", "pt-BR", ProficiencyLevel::B2, 7);
         assert_eq!(header, "❯ yawp v0.1 · gpt-4o-mini · pt-BR · B2 · 7d streak");
+    }
+
+    #[test]
+    fn banner_contains_metadata_and_divider() {
+        let mut cfg = Config::default();
+        cfg.model = "claude-3-7-sonnet".to_string();
+        cfg.lang = "pt-BR".to_string();
+        cfg.level = ProficiencyLevel::C1;
+
+        let lines = render_banner(&cfg, 12);
+        assert_eq!(lines.len(), 6);
+        let joined = lines.join("\n");
+        assert!(joined.contains("yawp"));
+        assert!(joined.contains("claude-3-7-sonnet"));
+        assert!(joined.contains("pt-BR"));
+        assert!(joined.contains("C1"));
+        assert!(joined.contains("12d streak"));
+        assert!(lines[5].contains('─'));
+    }
+
+    #[test]
+    fn diff_line_classification_covers_added_removed_header_and_context() {
+        assert_eq!(classify_diff_line("+ added line"), DiffLineKind::Added);
+        assert_eq!(classify_diff_line("- removed line"), DiffLineKind::Removed);
+        assert_eq!(classify_diff_line("@@ -1,3 +1,4 @@"), DiffLineKind::Header);
+        assert_eq!(classify_diff_line("--- a/main.rs"), DiffLineKind::Header);
+        assert_eq!(classify_diff_line("+++ b/main.rs"), DiffLineKind::Header);
+        assert_eq!(classify_diff_line(" unchanged"), DiffLineKind::Context);
+        assert_eq!(classify_diff_line(""), DiffLineKind::Context);
+    }
+
+    #[test]
+    fn command_highlighting_and_popover_formatting_handle_empty_and_short_strings() {
+        assert!(style_user_text("").is_empty());
+        assert!(style_prompt_input("").is_empty());
+
+        let cmd_spans = style_user_text("/");
+        assert_eq!(cmd_spans[0].text, "/");
+        assert_eq!(cmd_spans[0].fg, Some(Color::Cyan));
+
+        let full_cmd = style_user_text("/review hello");
+        assert_eq!(full_cmd.len(), 2);
+        assert_eq!(full_cmd[0].text, "/review");
+        assert_eq!(full_cmd[0].fg, Some(Color::Cyan));
+        assert_eq!(full_cmd[1].text, " hello");
+        assert_eq!(full_cmd[1].fg, Some(Color::White));
+
+        let empty_pop = format_popover_row("", "", true, 0);
+        assert!(empty_pop.is_empty());
+
+        let short_pop = format_popover_row("/d", "x", true, 5);
+        let rendered: String = short_pop.into_iter().map(|s| s.text).collect();
+        assert_eq!(rendered.chars().count(), 5);
+        assert!(rendered.starts_with("❯ "));
+
+        let md_empty = style_markdown_line("");
+        assert!(md_empty.is_empty());
+        let md_spans = style_markdown_line("Use `cargo test` and **bold**");
+        assert!(
+            md_spans
+                .iter()
+                .any(|s| s.text == "`cargo test`" && s.fg == Some(Color::Cyan))
+        );
+        assert!(
+            md_spans
+                .iter()
+                .any(|s| s.text == "bold" && s.bold && s.fg == Some(Color::White))
+        );
     }
 }
