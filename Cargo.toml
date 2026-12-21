@@ -1,7 +1,13 @@
 [package]
 name = "yawp"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
+description = "Minimalist local-first Rust CLI for developers to practice English right from the terminal."
+license = "MIT"
+repository = "https://github.com/hanseld28/yawp"
+readme = "README.md"
+keywords = ["cli", "english", "learning", "ollama", "llm"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 anyhow = "1.0.105"
