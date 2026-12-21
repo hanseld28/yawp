@@ -1,5 +1,18 @@
 # yawp
 
+```text
+▀▄  ▀▄ ▄▀
+ ▀▄  ▀▄▀ 
+  █   █  
+ ▄▀   █  
+▀     ▀  
+```
+
+[![Crates.io](https://img.shields.io/crates/v/yawp.svg)](https://crates.io/crates/yawp)
+[![GitHub Release](https://img.shields.io/github/v/release/hanseld28/yawp)](https://github.com/hanseld28/yawp/releases)
+[![Release](https://github.com/hanseld28/yawp/actions/workflows/release.yml/badge.svg)](https://github.com/hanseld28/yawp/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
+
 **English for devs · Direct from the terminal**
 
 `yawp` is a local-first, Bring Your Own Model (BYOM) English coaching CLI with a minimalist, Claude Code–inspired terminal UX. Practice realistic developer English calibrated to your CEFR level (`A1`–`C2`) with PR-diff style feedback in your preferred language (`pt-BR`, `en`, or `es`).
