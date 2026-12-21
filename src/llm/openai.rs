@@ -5,7 +5,12 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{LlmProvider, build_http_client, normalize_base_url, truncate_error_body};
+use super::{
+    LlmProvider, build_http_client, is_local_endpoint, normalize_base_url, truncate_error_body,
+};
+
+const DEFAULT_MAX_TOKENS: u32 = 512;
+const LOCAL_KEEP_ALIVE: &str = "15m";
 
 /// OpenAI-compatible chat completions provider.
 pub struct OpenAiProvider {
@@ -29,6 +34,9 @@ impl fmt::Debug for OpenAiProvider {
 struct ChatCompletionRequest<'a> {
     model: &'a str,
     messages: [ChatMessage<'a>; 2],
+    max_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keep_alive: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -83,6 +91,11 @@ impl OpenAiProvider {
         system_prompt: &'a str,
         user_message: &'a str,
     ) -> ChatCompletionRequest<'a> {
+        let keep_alive = if is_local_endpoint(&self.base_url) {
+            Some(LOCAL_KEEP_ALIVE)
+        } else {
+            None
+        };
         ChatCompletionRequest {
             model: &self.model,
             messages: [
@@ -95,6 +108,8 @@ impl OpenAiProvider {
                     content: user_message,
                 },
             ],
+            max_tokens: DEFAULT_MAX_TOKENS,
+            keep_alive,
         }
     }
 
@@ -202,6 +217,38 @@ mod tests {
         assert_eq!(json["messages"][0]["content"], "You are a tutor.");
         assert_eq!(json["messages"][1]["role"], "user");
         assert_eq!(json["messages"][1]["content"], "Hello!");
+        assert_eq!(json["max_tokens"], DEFAULT_MAX_TOKENS);
+        assert!(json.get("keep_alive").is_none());
+    }
+
+    #[test]
+    fn local_endpoints_include_keep_alive_and_cloud_endpoints_omit_it() {
+        for url in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:11434/v1",
+            "https://localhost:8443/v1",
+        ] {
+            let provider = OpenAiProvider::new(url, "", "llama3.2").unwrap();
+            let payload = provider.build_request_body("sys", "usr");
+            let json = serde_json::to_value(&payload).unwrap();
+            assert_eq!(json["max_tokens"], DEFAULT_MAX_TOKENS);
+            assert_eq!(json["keep_alive"], "15m", "expected keep_alive for {url}");
+        }
+
+        for url in [
+            "https://api.openai.com/v1",
+            "https://openrouter.ai/api/v1",
+            "https://api.groq.com/openai/v1",
+        ] {
+            let provider = OpenAiProvider::new(url, "sk-test", "gpt-4o-mini").unwrap();
+            let payload = provider.build_request_body("sys", "usr");
+            let json = serde_json::to_value(&payload).unwrap();
+            assert_eq!(json["max_tokens"], DEFAULT_MAX_TOKENS);
+            assert!(
+                json.get("keep_alive").is_none(),
+                "expected no keep_alive for {url}"
+            );
+        }
     }
 
     #[test]

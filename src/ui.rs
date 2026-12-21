@@ -19,6 +19,7 @@ use crate::config::{Config, ProficiencyLevel, ProviderKind, SUPPORTED_LANGS};
 use crate::db::Db;
 use crate::i18n;
 use crate::llm;
+use crate::ollama;
 
 /// Formats the top 1-line status header.
 pub fn format_status_header(
@@ -74,6 +75,7 @@ pub struct AppState {
     messages: Vec<FeedMessage>,
     active_mode: ActiveMode,
     is_loading: bool,
+    loading_status: Option<String>,
     should_quit: bool,
 }
 
@@ -127,6 +129,24 @@ impl AppState {
     /// Sets the loading indicator state.
     pub fn set_loading(&mut self, loading: bool) {
         self.is_loading = loading;
+        if loading {
+            if self.loading_status.is_none() {
+                self.loading_status = Some("◌ Thinking...".to_string());
+            }
+        } else {
+            self.loading_status = None;
+        }
+    }
+
+    /// Sets the loading indicator with a custom status message shown in the feed.
+    pub fn set_loading_status(&mut self, status: impl Into<String>) {
+        self.is_loading = true;
+        self.loading_status = Some(status.into());
+    }
+
+    /// Returns the active transient loading status line, if any.
+    pub fn loading_status(&self) -> Option<&str> {
+        self.loading_status.as_deref()
     }
 
     /// Returns whether the application should exit.
@@ -303,6 +323,11 @@ enum LlmOutcome {
         user_input: String,
         system_prompt: String,
         result: Result<String>,
+    },
+    ModelList(Result<Vec<String>>),
+    ModelPull {
+        model: String,
+        result: Result<()>,
     },
 }
 
@@ -577,6 +602,137 @@ fn execute_command(
                 state.push_message(MessageRole::System, i18n::t(&config.lang, "config_saved"));
             }
         }
+        ParsedCommand::ModelList => {
+            if state.is_loading() {
+                state.push_message(MessageRole::System, "Already waiting for a response...");
+                return;
+            }
+            spawn_model_list_request(state, config, llm_tx);
+        }
+        ParsedCommand::ModelPull { name } => {
+            if state.is_loading() {
+                state.push_message(MessageRole::System, "Already waiting for a response...");
+                return;
+            }
+            spawn_model_pull_request(name, state, config, llm_tx);
+        }
+        ParsedCommand::ModelUse { name } => {
+            let prev = config.clone();
+            config.model = name;
+            if let Err(err) = config.save() {
+                *config = prev;
+                state.push_message(MessageRole::Error, format!("Failed to save config: {err}"));
+            } else {
+                state.push_message(
+                    MessageRole::System,
+                    format!("Active model switched to '{}'.", config.model),
+                );
+            }
+        }
+        ParsedCommand::ModelLocal { name } => {
+            let prev = config.clone();
+            config.provider = ProviderKind::OpenAi;
+            config.base_url = ollama::DEFAULT_OLLAMA_OPENAI_BASE_URL.to_string();
+            config.api_key = String::new();
+            config.model = name;
+            if let Err(err) = config.save() {
+                *config = prev;
+                state.push_message(MessageRole::Error, format!("Failed to save config: {err}"));
+            } else {
+                state.push_message(
+                    MessageRole::System,
+                    format!(
+                        "Switched to local Ollama profile (model: '{}', base_url: {}).",
+                        config.model, config.base_url
+                    ),
+                );
+            }
+        }
+        ParsedCommand::ProfileList => {
+            if config.profiles.is_empty() {
+                state.push_message(
+                    MessageRole::System,
+                    "No saved profiles. Save the current config with: /profile save <name>",
+                );
+            } else {
+                let lines: Vec<String> = config
+                    .profiles
+                    .iter()
+                    .map(|(name, profile)| {
+                        let masked = profile.masked_api_key();
+                        let key_display = if masked.is_empty() {
+                            "(not set)".to_string()
+                        } else {
+                            masked
+                        };
+                        format!(
+                            "• {name} — provider: {:?}, model: {}, base_url: {}, api_key: {}",
+                            profile.provider, profile.model, profile.base_url, key_display
+                        )
+                    })
+                    .collect();
+                state.push_message(
+                    MessageRole::System,
+                    format!("Saved profiles:\n{}", lines.join("\n")),
+                );
+            }
+        }
+        ParsedCommand::ProfileSave { name } => {
+            let prev = config.clone();
+            config.save_profile(&name);
+            if let Err(err) = config.save() {
+                *config = prev;
+                state.push_message(MessageRole::Error, format!("Failed to save config: {err}"));
+            } else {
+                state.push_message(
+                    MessageRole::System,
+                    format!(
+                        "Saved profile '{}' ({:?}, model: {}).",
+                        name.trim(),
+                        config.provider,
+                        config.model
+                    ),
+                );
+            }
+        }
+        ParsedCommand::ProfileUse { name } => {
+            let prev = config.clone();
+            if let Err(err) = config.apply_profile(&name) {
+                state.push_message(MessageRole::Error, err.to_string());
+                return;
+            }
+            if let Err(err) = config.save() {
+                *config = prev;
+                state.push_message(MessageRole::Error, format!("Failed to save config: {err}"));
+            } else {
+                state.push_message(
+                    MessageRole::System,
+                    format!(
+                        "Switched to profile '{}' (provider: {:?}, model: {}, base_url: {}).",
+                        name.trim(),
+                        config.provider,
+                        config.model,
+                        config.base_url
+                    ),
+                );
+            }
+        }
+        ParsedCommand::ProfileDelete { name } => {
+            let prev = config.clone();
+            if let Err(err) = config.delete_profile(&name) {
+                state.push_message(MessageRole::Error, err.to_string());
+                return;
+            }
+            if let Err(err) = config.save() {
+                *config = prev;
+                state.push_message(MessageRole::Error, format!("Failed to save config: {err}"));
+            } else {
+                state.push_message(
+                    MessageRole::System,
+                    format!("Deleted profile '{}'.", name.trim()),
+                );
+            }
+        }
         ParsedCommand::Daily => {
             if state.is_loading() {
                 state.push_message(MessageRole::System, "Already waiting for a response...");
@@ -642,7 +798,7 @@ fn spawn_daily_request(
     };
     let system_prompt = commands::daily_system_prompt(&config.lang, config.level);
     let tx = llm_tx.clone();
-    state.set_loading(true);
+    state.set_loading_status("◌ Generating...");
 
     tokio::spawn(async move {
         let result = provider
@@ -671,7 +827,7 @@ fn spawn_review_request(
         ));
     }
     let tx = llm_tx.clone();
-    state.set_loading(true);
+    state.set_loading_status("◌ Thinking...");
 
     tokio::spawn(async move {
         let result = provider.send(&system_prompt, &text).await;
@@ -680,6 +836,41 @@ fn spawn_review_request(
             system_prompt,
             result,
         });
+    });
+}
+
+fn spawn_model_list_request(
+    state: &mut AppState,
+    config: &Config,
+    llm_tx: &mpsc::UnboundedSender<LlmOutcome>,
+) {
+    let host = ollama::host_from_base_url(&config.base_url);
+    let tx = llm_tx.clone();
+    state.set_loading_status("◌ Thinking...");
+
+    tokio::spawn(async move {
+        let result = ollama::list_local_models(&host).await;
+        let _ = tx.send(LlmOutcome::ModelList(result));
+    });
+}
+
+fn spawn_model_pull_request(
+    model: String,
+    state: &mut AppState,
+    config: &Config,
+    llm_tx: &mpsc::UnboundedSender<LlmOutcome>,
+) {
+    let host = ollama::host_from_base_url(&config.base_url);
+    let tx = llm_tx.clone();
+    state.push_message(
+        MessageRole::System,
+        format!("Pulling Ollama model '{model}' from {host}..."),
+    );
+    state.set_loading_status("◌ Pulling model...");
+
+    tokio::spawn(async move {
+        let result = ollama::pull_model(&host, &model).await;
+        let _ = tx.send(LlmOutcome::ModelPull { model, result });
     });
 }
 
@@ -727,6 +918,43 @@ fn handle_llm_outcome(outcome: LlmOutcome, state: &mut AppState, db: &Db, streak
         } => {
             state.push_message(MessageRole::Error, format!("LLM error: {err}"));
         }
+        LlmOutcome::ModelList(Ok(models)) => {
+            if models.is_empty() {
+                state.push_message(
+                    MessageRole::System,
+                    "No local Ollama models found. Pull one with: /model pull <name>",
+                );
+            } else {
+                let lines: Vec<String> = models.into_iter().map(|m| format!("• {m}")).collect();
+                state.push_message(
+                    MessageRole::System,
+                    format!("Local Ollama models:\n{}", lines.join("\n")),
+                );
+            }
+        }
+        LlmOutcome::ModelList(Err(err)) => {
+            state.push_message(MessageRole::Error, format!("Ollama error: {err}"));
+        }
+        LlmOutcome::ModelPull {
+            model,
+            result: Ok(()),
+        } => {
+            state.push_message(
+                MessageRole::System,
+                format!(
+                    "Model '{model}' pulled successfully. Switch to it with: /model local {model}"
+                ),
+            );
+        }
+        LlmOutcome::ModelPull {
+            model,
+            result: Err(err),
+        } => {
+            state.push_message(
+                MessageRole::Error,
+                format!("Failed to pull model '{model}': {err}"),
+            );
+        }
     }
 }
 
@@ -764,19 +992,23 @@ fn render(state: &AppState, config: &Config, streak: u32) -> Result<()> {
         )?;
     }
 
-    // Reserve bottom row for input prompt, optional loading line, and optional popover.
+    // Reserve bottom row for input prompt and optional popover.
     let prompt_row = height - 1;
     let popover_items = state.popover_items();
     let popover_rows = popover_items.len().min(7).min(height.saturating_sub(3));
-    let loading_rows = usize::from(state.is_loading() && height > 4 + popover_rows);
 
     let feed_start_row = 2usize;
-    let feed_end_row = prompt_row.saturating_sub(popover_rows + loading_rows);
+    let feed_end_row = prompt_row.saturating_sub(popover_rows);
     let feed_height = feed_end_row.saturating_sub(feed_start_row);
 
     // 2. Linear feed area.
     if feed_height > 0 {
-        let mut visual_lines: Vec<(MessageRole, String)> = Vec::new();
+        enum FeedLineStyle {
+            Role(MessageRole),
+            Loading,
+        }
+
+        let mut visual_lines: Vec<(FeedLineStyle, String)> = Vec::new();
         for msg in state.messages() {
             let prefix = match msg.role {
                 MessageRole::User => "❯ ",
@@ -790,20 +1022,26 @@ fn render(state: &AppState, config: &Config, streak: u32) -> Result<()> {
                 let wrapped = wrap_line(raw_line, width.saturating_sub(2).max(1));
                 for (w_idx, chunk) in wrapped.into_iter().enumerate() {
                     let p = if w_idx == 0 { line_prefix } else { indent };
-                    visual_lines.push((msg.role, format!("{p}{chunk}")));
+                    visual_lines.push((FeedLineStyle::Role(msg.role), format!("{p}{chunk}")));
                 }
             }
             if msg.content.is_empty() {
-                visual_lines.push((msg.role, prefix.to_string()));
+                visual_lines.push((FeedLineStyle::Role(msg.role), prefix.to_string()));
+            }
+        }
+
+        if let Some(status) = state.loading_status() {
+            for chunk in wrap_line(status, width.saturating_sub(2).max(1)) {
+                visual_lines.push((FeedLineStyle::Loading, chunk));
             }
         }
 
         let start = visual_lines.len().saturating_sub(feed_height);
-        for (offset, (role, line)) in visual_lines[start..].iter().enumerate() {
+        for (offset, (style, line)) in visual_lines[start..].iter().enumerate() {
             let row = u16::try_from(feed_start_row + offset).unwrap_or(u16::MAX);
             queue!(out, MoveTo(0, row))?;
-            match role {
-                MessageRole::User => {
+            match style {
+                FeedLineStyle::Role(MessageRole::User) => {
                     queue!(
                         out,
                         SetAttribute(Attribute::Bold),
@@ -811,10 +1049,10 @@ fn render(state: &AppState, config: &Config, streak: u32) -> Result<()> {
                         SetAttribute(Attribute::Reset)
                     )?;
                 }
-                MessageRole::Assistant => {
+                FeedLineStyle::Role(MessageRole::Assistant) => {
                     queue!(out, Print(line))?;
                 }
-                MessageRole::System => {
+                FeedLineStyle::Role(MessageRole::System) => {
                     queue!(
                         out,
                         SetForegroundColor(Color::DarkGrey),
@@ -822,23 +1060,19 @@ fn render(state: &AppState, config: &Config, streak: u32) -> Result<()> {
                         ResetColor
                     )?;
                 }
-                MessageRole::Error => {
+                FeedLineStyle::Role(MessageRole::Error) => {
                     queue!(out, SetForegroundColor(Color::Red), Print(line), ResetColor)?;
+                }
+                FeedLineStyle::Loading => {
+                    queue!(
+                        out,
+                        SetForegroundColor(Color::Yellow),
+                        Print(line),
+                        ResetColor
+                    )?;
                 }
             }
         }
-    }
-
-    // Optional loading indicator above popover/prompt.
-    if loading_rows > 0 {
-        let loading_row = u16::try_from(prompt_row - popover_rows - 1).unwrap_or(0);
-        queue!(
-            out,
-            MoveTo(0, loading_row),
-            SetForegroundColor(Color::Yellow),
-            Print("  Thinking..."),
-            ResetColor
-        )?;
     }
 
     // 4. Slash command popover immediately above the prompt.

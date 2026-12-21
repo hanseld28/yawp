@@ -5,6 +5,7 @@ mod db;
 mod i18n;
 #[allow(dead_code)]
 mod llm;
+mod ollama;
 mod ui;
 
 use anyhow::Result;

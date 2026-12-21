@@ -84,7 +84,7 @@ pub(crate) fn truncate_error_body(body: &str) -> String {
 }
 
 /// Returns `true` when `base_url` targets a loopback host (`localhost`, `127.0.0.1`, `::1`).
-fn is_local_endpoint(base_url: &str) -> bool {
+pub(crate) fn is_local_endpoint(base_url: &str) -> bool {
     let without_scheme = base_url
         .strip_prefix("http://")
         .or_else(|| base_url.strip_prefix("https://"))

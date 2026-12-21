@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -65,6 +66,37 @@ pub enum ProviderKind {
     Anthropic,
 }
 
+/// Saved provider profile for quick switching via `/profile`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct Profile {
+    /// Selected LLM provider.
+    pub provider: ProviderKind,
+    /// Base URL for the provider API.
+    pub base_url: String,
+    /// API key used to authenticate requests.
+    pub api_key: String,
+    /// Model identifier.
+    pub model: String,
+}
+
+impl Profile {
+    /// Returns a masked representation of `api_key` safe for logs and UI display.
+    pub fn masked_api_key(&self) -> String {
+        mask_api_key(&self.api_key)
+    }
+}
+
+impl fmt::Debug for Profile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Profile")
+            .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.masked_api_key())
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
 /// Application configuration persisted as JSON.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(default)]
@@ -82,6 +114,9 @@ pub struct Config {
     /// User's CEFR English proficiency level.
     #[serde(default)]
     pub level: ProficiencyLevel,
+    /// Saved provider profiles keyed by profile name.
+    #[serde(default)]
+    pub profiles: BTreeMap<String, Profile>,
 }
 
 impl Default for Config {
@@ -93,6 +128,7 @@ impl Default for Config {
             model: "gpt-4o-mini".to_string(),
             lang: "pt-BR".to_string(),
             level: ProficiencyLevel::default(),
+            profiles: BTreeMap::new(),
         }
     }
 }
@@ -106,6 +142,7 @@ impl fmt::Debug for Config {
             .field("model", &self.model)
             .field("lang", &self.lang)
             .field("level", &self.level)
+            .field("profiles", &self.profiles)
             .finish()
     }
 }
@@ -171,18 +208,44 @@ impl Config {
         self.save_to_path(&path)
     }
 
+    /// Saves the current active provider, base_url, api_key, and model under `name`.
+    pub fn save_profile(&mut self, name: &str) {
+        let profile = Profile {
+            provider: self.provider.clone(),
+            base_url: self.base_url.clone(),
+            api_key: self.api_key.clone(),
+            model: self.model.clone(),
+        };
+        self.profiles.insert(name.trim().to_string(), profile);
+    }
+
+    /// Switches the active provider, base_url, api_key, and model to the saved profile `name`.
+    pub fn apply_profile(&mut self, name: &str) -> Result<()> {
+        let key = name.trim();
+        let profile = self
+            .profiles
+            .get(key)
+            .with_context(|| format!("profile '{key}' not found"))?
+            .clone();
+        self.provider = profile.provider;
+        self.base_url = profile.base_url;
+        self.api_key = profile.api_key;
+        self.model = profile.model;
+        Ok(())
+    }
+
+    /// Removes the saved profile `name`.
+    pub fn delete_profile(&mut self, name: &str) -> Result<()> {
+        let key = name.trim();
+        if self.profiles.remove(key).is_none() {
+            bail!("profile '{key}' not found");
+        }
+        Ok(())
+    }
+
     /// Returns a masked representation of `api_key` safe for logs and UI display.
     pub fn masked_api_key(&self) -> String {
-        let char_count = self.api_key.chars().count();
-        if char_count == 0 {
-            return String::new();
-        }
-        if char_count <= 8 {
-            return "*".repeat(char_count);
-        }
-        let prefix: String = self.api_key.chars().take(4).collect();
-        let suffix: String = self.api_key.chars().skip(char_count - 4).collect();
-        format!("{prefix}****{suffix}")
+        mask_api_key(&self.api_key)
     }
 
     fn default_path() -> Result<PathBuf> {
@@ -190,6 +253,20 @@ impl Config {
             .context("failed to determine user config directory")?;
         Ok(dirs.config_dir().join("config.json"))
     }
+}
+
+/// Masks an API key so only the first and last 4 characters are shown.
+pub fn mask_api_key(api_key: &str) -> String {
+    let char_count = api_key.chars().count();
+    if char_count == 0 {
+        return String::new();
+    }
+    if char_count <= 8 {
+        return "*".repeat(char_count);
+    }
+    let prefix: String = api_key.chars().take(4).collect();
+    let suffix: String = api_key.chars().skip(char_count - 4).collect();
+    format!("{prefix}****{suffix}")
 }
 
 #[cfg(test)]
@@ -217,6 +294,7 @@ mod tests {
             model: "claude-3-5-sonnet-latest".to_string(),
             lang: "en".to_string(),
             level: ProficiencyLevel::C1,
+            profiles: BTreeMap::new(),
         };
 
         cfg.save_to_path(&path).unwrap();
@@ -308,6 +386,79 @@ mod tests {
         )
         .unwrap();
         assert!(Config::load_from_path(&path).is_err());
+
+        let _ = fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn profile_save_apply_delete_and_missing_errors() {
+        let mut cfg = Config {
+            provider: ProviderKind::OpenAi,
+            base_url: "https://api.openai.com/v1".to_string(),
+            api_key: "sk-cloud-secret-9999".to_string(),
+            model: "gpt-4o-mini".to_string(),
+            ..Config::default()
+        };
+
+        cfg.save_profile("cloud");
+        assert_eq!(cfg.profiles.len(), 1);
+        let saved = &cfg.profiles["cloud"];
+        assert_eq!(saved.provider, ProviderKind::OpenAi);
+        assert_eq!(saved.model, "gpt-4o-mini");
+
+        // Debug output for Profile must mask api_key
+        let profile_debug = format!("{saved:?}");
+        assert!(!profile_debug.contains("secret"));
+        assert!(profile_debug.contains("sk-c****9999"));
+
+        // Switch active config to local and save another profile
+        cfg.base_url = "http://localhost:11434/v1".to_string();
+        cfg.api_key = String::new();
+        cfg.model = "llama3.2".to_string();
+        cfg.save_profile("local");
+        assert_eq!(cfg.profiles.len(), 2);
+
+        // Apply cloud profile back
+        cfg.apply_profile("cloud").unwrap();
+        assert_eq!(cfg.base_url, "https://api.openai.com/v1");
+        assert_eq!(cfg.api_key, "sk-cloud-secret-9999");
+        assert_eq!(cfg.model, "gpt-4o-mini");
+
+        // Missing profile error on apply
+        let apply_err = cfg.apply_profile("nonexistent").unwrap_err();
+        assert!(apply_err.to_string().contains("nonexistent"));
+
+        // Delete profile
+        cfg.delete_profile("local").unwrap();
+        assert!(!cfg.profiles.contains_key("local"));
+        assert_eq!(cfg.profiles.len(), 1);
+
+        // Missing profile error on delete
+        let del_err = cfg.delete_profile("local").unwrap_err();
+        assert!(del_err.to_string().contains("local"));
+    }
+
+    #[test]
+    fn deserialize_legacy_config_without_profiles_field() {
+        let path = temp_config_path("legacy_no_profiles");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{
+                "provider": "OpenAi",
+                "base_url": "https://api.openai.com/v1",
+                "api_key": "sk-legacy-12345678",
+                "model": "gpt-4o-mini",
+                "lang": "en",
+                "level": "B2"
+            }"#,
+        )
+        .unwrap();
+
+        let loaded = Config::load_from_path(&path).unwrap();
+        assert!(loaded.profiles.is_empty());
+        assert_eq!(loaded.model, "gpt-4o-mini");
+        assert_eq!(loaded.level, ProficiencyLevel::B2);
 
         let _ = fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }

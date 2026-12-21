@@ -44,6 +44,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         description: "Show config or set fields (use provider=openai + base_url for Gemini, Groq, OpenRouter, Ollama).",
     },
     CommandSpec {
+        name: "/model",
+        usage: "/model <list|pull|use|local> [name]",
+        description: "List or pull local Ollama models, or switch active/local model.",
+    },
+    CommandSpec {
+        name: "/profile",
+        usage: "/profile <list|save|use|delete> [name]",
+        description: "List, save, switch, or delete saved provider profiles.",
+    },
+    CommandSpec {
         name: "/help",
         usage: "/help",
         description: "Show available commands.",
@@ -74,6 +84,22 @@ pub enum ParsedCommand {
     ConfigShow,
     /// `/config <key> <value>`
     ConfigSet { key: String, value: String },
+    /// `/model list`
+    ModelList,
+    /// `/model pull <name>`
+    ModelPull { name: String },
+    /// `/model use <name>`
+    ModelUse { name: String },
+    /// `/model local <name>`
+    ModelLocal { name: String },
+    /// `/profile list`
+    ProfileList,
+    /// `/profile save <name>`
+    ProfileSave { name: String },
+    /// `/profile use <name>`
+    ProfileUse { name: String },
+    /// `/profile delete <name>`
+    ProfileDelete { name: String },
     /// `/help`
     Help,
     /// `/quit`
@@ -112,6 +138,8 @@ pub fn parse_input(input: &str) -> ParsedCommand {
             level: rest.to_string(),
         },
         "/config" => parse_config(trimmed, rest),
+        "/model" => parse_model(trimmed, rest),
+        "/profile" => parse_profile(trimmed, rest),
         "/help" => ParsedCommand::Help,
         "/quit" => ParsedCommand::Quit,
         _ => ParsedCommand::Unknown(trimmed.to_string()),
@@ -165,6 +193,56 @@ fn parse_config(full_input: &str, rest: &str) -> ParsedCommand {
     ParsedCommand::ConfigSet {
         key,
         value: value.to_string(),
+    }
+}
+
+fn parse_model(full_input: &str, rest: &str) -> ParsedCommand {
+    if rest.is_empty() {
+        return ParsedCommand::Unknown(full_input.to_string());
+    }
+
+    let (subcmd, after_subcmd) = match rest.split_once(char::is_whitespace) {
+        Some((sub, tail)) => (sub.trim(), tail.trim()),
+        None => (rest.trim(), ""),
+    };
+
+    match subcmd.to_ascii_lowercase().as_str() {
+        "list" if after_subcmd.is_empty() => ParsedCommand::ModelList,
+        "pull" if !after_subcmd.is_empty() => ParsedCommand::ModelPull {
+            name: after_subcmd.to_string(),
+        },
+        "use" if !after_subcmd.is_empty() => ParsedCommand::ModelUse {
+            name: after_subcmd.to_string(),
+        },
+        "local" if !after_subcmd.is_empty() => ParsedCommand::ModelLocal {
+            name: after_subcmd.to_string(),
+        },
+        _ => ParsedCommand::Unknown(full_input.to_string()),
+    }
+}
+
+fn parse_profile(full_input: &str, rest: &str) -> ParsedCommand {
+    if rest.is_empty() {
+        return ParsedCommand::Unknown(full_input.to_string());
+    }
+
+    let (subcmd, after_subcmd) = match rest.split_once(char::is_whitespace) {
+        Some((sub, tail)) => (sub.trim(), tail.trim()),
+        None => (rest.trim(), ""),
+    };
+
+    match subcmd.to_ascii_lowercase().as_str() {
+        "list" if after_subcmd.is_empty() => ParsedCommand::ProfileList,
+        "save" if !after_subcmd.is_empty() => ParsedCommand::ProfileSave {
+            name: after_subcmd.to_string(),
+        },
+        "use" if !after_subcmd.is_empty() => ParsedCommand::ProfileUse {
+            name: after_subcmd.to_string(),
+        },
+        "delete" if !after_subcmd.is_empty() => ParsedCommand::ProfileDelete {
+            name: after_subcmd.to_string(),
+        },
+        _ => ParsedCommand::Unknown(full_input.to_string()),
     }
 }
 
@@ -289,6 +367,51 @@ mod tests {
             }
         );
 
+        assert_eq!(parse_input("/model list"), ParsedCommand::ModelList);
+        assert_eq!(parse_input("  /MODEL   LIST  "), ParsedCommand::ModelList);
+        assert_eq!(
+            parse_input("/model pull llama3.2:latest"),
+            ParsedCommand::ModelPull {
+                name: "llama3.2:latest".to_string()
+            }
+        );
+        assert_eq!(
+            parse_input("/model use Qwen2.5-Coder:7b"),
+            ParsedCommand::ModelUse {
+                name: "Qwen2.5-Coder:7b".to_string()
+            }
+        );
+        assert_eq!(
+            parse_input("/model local llama3.2"),
+            ParsedCommand::ModelLocal {
+                name: "llama3.2".to_string()
+            }
+        );
+
+        assert_eq!(parse_input("/profile list"), ParsedCommand::ProfileList);
+        assert_eq!(
+            parse_input("  /PROFILE   LIST  "),
+            ParsedCommand::ProfileList
+        );
+        assert_eq!(
+            parse_input("/profile save cloud"),
+            ParsedCommand::ProfileSave {
+                name: "cloud".to_string()
+            }
+        );
+        assert_eq!(
+            parse_input("/profile use local"),
+            ParsedCommand::ProfileUse {
+                name: "local".to_string()
+            }
+        );
+        assert_eq!(
+            parse_input("/profile delete old"),
+            ParsedCommand::ProfileDelete {
+                name: "old".to_string()
+            }
+        );
+
         assert_eq!(parse_input("/help"), ParsedCommand::Help);
         assert_eq!(parse_input("/quit"), ParsedCommand::Quit);
     }
@@ -310,6 +433,55 @@ mod tests {
         assert_eq!(
             parse_input("/config model"),
             ParsedCommand::Unknown("/config model".to_string())
+        );
+        assert_eq!(
+            parse_input("/model"),
+            ParsedCommand::Unknown("/model".to_string())
+        );
+        assert_eq!(
+            parse_input("/model list extra"),
+            ParsedCommand::Unknown("/model list extra".to_string())
+        );
+        assert_eq!(
+            parse_input("/model pull"),
+            ParsedCommand::Unknown("/model pull".to_string())
+        );
+        assert_eq!(
+            parse_input("/model use"),
+            ParsedCommand::Unknown("/model use".to_string())
+        );
+        assert_eq!(
+            parse_input("/model local"),
+            ParsedCommand::Unknown("/model local".to_string())
+        );
+        assert_eq!(
+            parse_input("/model bogus llama3"),
+            ParsedCommand::Unknown("/model bogus llama3".to_string())
+        );
+
+        assert_eq!(
+            parse_input("/profile"),
+            ParsedCommand::Unknown("/profile".to_string())
+        );
+        assert_eq!(
+            parse_input("/profile list extra"),
+            ParsedCommand::Unknown("/profile list extra".to_string())
+        );
+        assert_eq!(
+            parse_input("/profile save"),
+            ParsedCommand::Unknown("/profile save".to_string())
+        );
+        assert_eq!(
+            parse_input("/profile use"),
+            ParsedCommand::Unknown("/profile use".to_string())
+        );
+        assert_eq!(
+            parse_input("/profile delete"),
+            ParsedCommand::Unknown("/profile delete".to_string())
+        );
+        assert_eq!(
+            parse_input("/profile bogus name"),
+            ParsedCommand::Unknown("/profile bogus name".to_string())
         );
 
         assert_eq!(
@@ -335,6 +507,12 @@ mod tests {
 
         let upper_matches: Vec<&str> = filter_commands("/C").into_iter().map(|c| c.name).collect();
         assert_eq!(upper_matches, vec!["/config"]);
+
+        let m_matches: Vec<&str> = filter_commands("/m").into_iter().map(|c| c.name).collect();
+        assert_eq!(m_matches, vec!["/model"]);
+
+        let p_matches: Vec<&str> = filter_commands("/p").into_iter().map(|c| c.name).collect();
+        assert_eq!(p_matches, vec!["/profile"]);
 
         assert!(filter_commands("/zzz").is_empty());
         assert!(filter_commands("review").is_empty());
