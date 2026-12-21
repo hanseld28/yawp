@@ -15,7 +15,7 @@ pub struct CommandSpec {
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "/daily",
-        usage: "/daily",
+        usage: "/daily [topic]",
         description: "Generate a short Reading & Writing micro-challenge for developers.",
     },
     CommandSpec {
@@ -68,8 +68,8 @@ pub static COMMANDS: &[CommandSpec] = &[
 /// Parsed representation of user input from the prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedCommand {
-    /// `/daily`
-    Daily,
+    /// `/daily [topic]`
+    Daily { topic: Option<String> },
     /// `/review <text>`
     Review { text: String },
     /// `/vocab`
@@ -126,7 +126,9 @@ pub fn parse_input(input: &str) -> ParsedCommand {
     };
 
     match cmd_raw.to_ascii_lowercase().as_str() {
-        "/daily" => ParsedCommand::Daily,
+        "/daily" => ParsedCommand::Daily {
+            topic: (!rest.is_empty()).then(|| rest.to_string()),
+        },
         "/review" => ParsedCommand::Review {
             text: rest.to_string(),
         },
@@ -280,6 +282,7 @@ pub fn daily_system_prompt(feedback_lang: &str, level: ProficiencyLevel) -> Stri
         "You are an English coach for software developers. \
          The user's CEFR English proficiency level is {level}: {guidance} \
          Generate one short Reading & Writing micro-challenge (e.g., PR review comment, bug explanation, or daily standup update) calibrated to {level}. \
+         Output the micro-challenge immediately without asking clarifying questions or offering options. \
          Provide a brief realistic prompt in English for the user to read and respond to, plus 1-2 concise tips. \
          Write all explanations and feedback in {feedback_lang}, while keeping all English examples and corrections in English. \
          Keep the response concise and developer-focused."
@@ -306,8 +309,17 @@ mod tests {
 
     #[test]
     fn parse_input_slash_commands() {
-        assert_eq!(parse_input("/daily"), ParsedCommand::Daily);
-        assert_eq!(parse_input("  /DAILY  "), ParsedCommand::Daily);
+        assert_eq!(parse_input("/daily"), ParsedCommand::Daily { topic: None });
+        assert_eq!(
+            parse_input("  /DAILY   "),
+            ParsedCommand::Daily { topic: None }
+        );
+        assert_eq!(
+            parse_input("/daily code review"),
+            ParsedCommand::Daily {
+                topic: Some("code review".to_string())
+            }
+        );
 
         assert_eq!(
             parse_input("/review   I has fixed the Bug in main.  "),
@@ -528,6 +540,7 @@ mod tests {
         assert!(daily_a1.contains("developer"));
         assert!(daily_a1.contains("concise"));
         assert!(daily_a1.contains("in English"));
+        assert!(daily_a1.contains("without asking clarifying questions"));
 
         let review_c2 = review_system_prompt("es", ProficiencyLevel::C2);
         assert!(review_c2.contains("es"));

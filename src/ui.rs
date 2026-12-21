@@ -733,12 +733,12 @@ fn execute_command(
                 );
             }
         }
-        ParsedCommand::Daily => {
+        ParsedCommand::Daily { topic } => {
             if state.is_loading() {
                 state.push_message(MessageRole::System, "Already waiting for a response...");
                 return;
             }
-            spawn_daily_request(state, config, llm_tx);
+            spawn_daily_request(topic, state, config, llm_tx);
         }
         ParsedCommand::Review { text } => {
             if text.is_empty() {
@@ -789,6 +789,7 @@ fn build_provider_or_report(
 }
 
 fn spawn_daily_request(
+    topic: Option<String>,
     state: &mut AppState,
     config: &Config,
     llm_tx: &mpsc::UnboundedSender<LlmOutcome>,
@@ -797,16 +798,17 @@ fn spawn_daily_request(
         return;
     };
     let system_prompt = commands::daily_system_prompt(&config.lang, config.level);
+    let user_message = match topic {
+        Some(t) => format!(
+            "Generate today's short developer English micro-challenge focused on this topic: {t}. Do not ask clarifying questions; output the challenge directly."
+        ),
+        None => "Generate today's short developer English micro-challenge now. Pick a random realistic scenario (standup, PR comment, or bug report). Do not ask clarifying questions; output the challenge directly.".to_string(),
+    };
     let tx = llm_tx.clone();
     state.set_loading_status("◌ Generating...");
 
     tokio::spawn(async move {
-        let result = provider
-            .send(
-                &system_prompt,
-                "Generate today's Reading & Writing micro-challenge.",
-            )
-            .await;
+        let result = provider.send(&system_prompt, &user_message).await;
         let _ = tx.send(LlmOutcome::Daily(result));
     });
 }
